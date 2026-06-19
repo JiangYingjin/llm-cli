@@ -1,0 +1,633 @@
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use clap::Parser;
+use serde::{Deserialize, Serialize};
+
+// ═══════════════════════════════════════════
+// CLI args
+// ═══════════════════════════════════════════
+
+#[derive(Parser, Debug)]
+#[command(name = "llm", about = "UDS-only LLM CLI: pipe to local LLM over Unix socket")]
+struct Args {
+    /// 模型名
+    #[arg(short = 'm', long, default_value = "jyj.cx/flash")]
+    model: String,
+
+    /// 从文件读 user prompt（不读 stdin 时用）
+    #[arg(short = 'f', long)]
+    prompt_file: Option<PathBuf>,
+
+    /// 系统消息，可多次
+    #[arg(short = 'S', long, default_values_t = Vec::<String>::new())]
+    system: Vec<String>,
+
+    /// 从文件读系统消息，可多次
+    #[arg(long)]
+    system_file: Vec<PathBuf>,
+
+    /// 拼接在 user prompt 前
+    #[arg(long)]
+    prefix: Option<String>,
+
+    /// 拼接在 user prompt 后
+    #[arg(long)]
+    suffix: Option<String>,
+
+    /// 从文件读前缀
+    #[arg(long)]
+    prefix_file: Option<PathBuf>,
+
+    /// 从文件读后缀
+    #[arg(long)]
+    suffix_file: Option<PathBuf>,
+
+    /// 本地图片路径（可多次）
+    #[arg(long)]
+    image_file: Vec<PathBuf>,
+
+    /// 远程图片 URL（可多次）
+    #[arg(long)]
+    image_url: Vec<String>,
+
+    /// 保存生成的第一张图像到指定路径
+    #[arg(long)]
+    output_image: Option<PathBuf>,
+
+    /// modalities 参数，逗号分隔
+    #[arg(long)]
+    modalities: Option<String>,
+
+    /// Unix socket 路径
+    #[arg(long, default_value = "/run/dj_app_stable.sock")]
+    socket: PathBuf,
+
+    /// API key（默认从 ~/.env 或环境变量读取）
+    #[arg(long)]
+    api_key: Option<String>,
+
+    /// 请求超时秒数
+    #[arg(short = 't', long, default_value = "120")]
+    timeout: f64,
+
+    /// 使用当前工作目录作为 agent workspace
+    #[arg(long)]
+    use_cwd: bool,
+
+    /// 指定 agent workspace（优先于 --use-cwd）
+    #[arg(long)]
+    workspace: Option<String>,
+
+    /// 会话 ID
+    #[arg(long)]
+    session_id: Option<String>,
+
+    /// 指定 HOME 目录
+    #[arg(long)]
+    home: Option<String>,
+
+    /// 输出请求信息到 stderr
+    #[arg(short = 'v', long)]
+    verbose: bool,
+
+    /// 关闭流式输出
+    #[arg(long)]
+    no_stream: bool,
+}
+
+// ═══════════════════════════════════════════
+// Request body types
+// ═══════════════════════════════════════════
+
+#[derive(Serialize)]
+struct ChatRequest {
+    model: String,
+    messages: Vec<Message>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modalities: Option<Vec<String>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    extra: Option<ExtraBody>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum MessageContent {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+#[derive(Serialize)]
+struct Message {
+    role: String,
+    content: MessageContent,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ContentPart {
+    Text {
+        r#type: String,
+        text: String,
+    },
+    ImageUrl {
+        r#type: String,
+        image_url: ImageUrl,
+    },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    url: String,
+}
+
+#[derive(Serialize)]
+struct ExtraBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home: Option<String>,
+}
+
+// ═══════════════════════════════════════════
+// SSE response chunk type
+// ═══════════════════════════════════════════
+
+#[derive(Deserialize, Debug)]
+struct ChatChunk {
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Choice {
+    delta: Delta,
+    #[serde(default)]
+    #[allow(dead_code)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Delta {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    images: Option<Vec<ImageData>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct ImageData {
+    #[serde(default)]
+    image_url: Option<ImageUrlData>,
+}
+
+#[derive(Deserialize, Debug)]
+struct ImageUrlData {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+// ═══════════════════════════════════════════
+// Non-streaming response type
+// ═══════════════════════════════════════════
+
+#[derive(Deserialize, Debug)]
+struct ChatResponse {
+    choices: Vec<ResponseChoice>,
+}
+
+#[derive(Deserialize, Debug)]
+struct ResponseChoice {
+    message: ResponseMessage,
+}
+
+#[derive(Deserialize, Debug)]
+struct ResponseMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+// ═══════════════════════════════════════════
+// .env loader (minimal, no deps)
+// ═══════════════════════════════════════════
+
+fn load_dotenv(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(eq) = line.find('=') {
+            let k = line[..eq].trim();
+            let mut v = line[eq + 1..].trim();
+            if (v.starts_with('"') && v.ends_with('"'))
+                || (v.starts_with('\'') && v.ends_with('\''))
+            {
+                v = &v[1..v.len() - 1];
+            }
+            if !k.is_empty() && std::env::var(k).is_err() {
+                std::env::set_var(k, v);
+            }
+        }
+    }
+}
+
+fn get_api_key(args: &Args) -> String {
+    if let Some(ref key) = args.api_key {
+        return key.clone();
+    }
+    std::env::var("JYJ_API_KEY")
+        .or_else(|_| std::env::var("LLM_REQUEST_API_KEY"))
+        .unwrap_or_else(|_| "sk-jiangyj".to_string())
+}
+
+// ═══════════════════════════════════════════
+// Image MIME helper
+// ═══════════════════════════════════════════
+
+fn mime_from_ext(path: &Path) -> &str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    }
+}
+
+// ═══════════════════════════════════════════
+// Broken-pipe-safe stdout writer
+// ═══════════════════════════════════════════
+
+fn write_out(s: &str) {
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    if lock.write_all(s.as_bytes()).is_err() {
+        // SIGPIPE or downstream closed
+        std::process::exit(141);
+    }
+    if lock.flush().is_err() {
+        std::process::exit(141);
+    }
+}
+
+// ═══════════════════════════════════════════
+// SSE stream parser (buffered)
+// ═══════════════════════════════════════════
+
+fn process_sse_chunk(
+    buf: &mut Vec<u8>,
+    chunk: &[u8],
+    text_output: &mut String,
+    image_output: &mut Option<PathBuf>,
+    saved_image: &mut bool,
+) -> Result<bool> {
+    buf.extend_from_slice(chunk);
+
+    loop {
+        // Find \n\n (SSE event boundary)
+        let dbl = (0..buf.len().saturating_sub(1)).find(|&i| buf[i] == b'\n' && buf[i + 1] == b'\n');
+        let Some(end) = dbl else { break };
+
+        let event_end = end;
+        let mut pos = 0;
+        while pos < event_end {
+            // Find next \n within this event
+            let nl = buf[pos..event_end]
+                .iter()
+                .position(|&b| b == b'\n')
+                .unwrap_or(event_end - pos);
+            let line = &buf[pos..pos + nl];
+
+            if line.starts_with(b"data: ") {
+                let data = &line[6..];
+                if data == b"[DONE]" {
+                    let consumed = end + 2;
+                    buf.drain(..consumed);
+                    return Ok(true); // done
+                }
+                // Parse JSON chunk
+                if let Ok(chunk_data) = serde_json::from_slice::<ChatChunk>(data) {
+                    if let Some(ref cho) = chunk_data.choices.first() {
+                        if let Some(ref c) = cho.delta.content {
+                            text_output.push_str(c);
+                        }
+                        // Image output
+                        if let Some(ref imgs) = cho.delta.images {
+                            if !*saved_image {
+                                if let Some(img) = imgs.first() {
+                                    let url = img.image_url
+                                        .as_ref()
+                                        .and_then(|u| u.url.as_deref())
+                                        .unwrap_or("");
+                                    if url.starts_with("data:image") {
+                                        let b64_part = url.split(',').nth(1).unwrap_or("");
+                                        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64_part) {
+                                            if let Some(ref path) = image_output {
+                                                let _ = std::fs::write(path, decoded);
+                                                *saved_image = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos += nl + 1;
+        }
+
+        let consumed = end + 2;
+        buf.drain(..consumed);
+    }
+
+    Ok(false)
+}
+
+// ═══════════════════════════════════════════
+// Main
+// ═══════════════════════════════════════════
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    // Load ~/.env first
+    let env_path = Path::new(&home_or_root()).join(".env");
+    load_dotenv(&env_path);
+
+    let mut args = Args::parse();
+    let api_key = get_api_key(&args);
+
+    // Read user prompt
+    let user_raw: String = if let Some(ref pf) = args.prompt_file {
+        std::fs::read_to_string(pf)
+            .with_context(|| format!("读取 prompt 文件失败: {}", pf.display()))?
+    } else {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        buf
+    };
+
+    // Prefix
+    let mut prefix = String::new();
+    if let Some(ref pf) = args.prefix_file {
+        prefix.push_str(
+            &std::fs::read_to_string(pf)
+                .with_context(|| format!("读取 prefix 文件失败: {}", pf.display()))?,
+        );
+    }
+    if let Some(ref p) = args.prefix {
+        prefix.push_str(p);
+    }
+
+    // Suffix
+    let mut suffix = String::new();
+    if let Some(ref s) = args.suffix {
+        suffix.push_str(s);
+    }
+    if let Some(ref sf) = args.suffix_file {
+        suffix.push_str(
+            &std::fs::read_to_string(sf)
+                .with_context(|| format!("读取 suffix 文件失败: {}", sf.display()))?,
+        );
+    }
+
+    let user_content = format!("{}{}{}", prefix, user_raw, suffix);
+    if user_content.trim().is_empty() {
+        eprintln!("llm: user prompt 为空");
+        std::process::exit(1);
+    }
+
+    // System messages
+    let mut system_parts: Vec<String> = args.system.clone();
+    for path in &args.system_file {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("读取 system 文件失败: {}", path.display()))?;
+        system_parts.push(text);
+    }
+    let system_content: String = {
+        let trimmed: Vec<&str> = system_parts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        trimmed.join("\n\n")
+    };
+
+    // Build messages
+    let mut messages = Vec::new();
+    if !system_content.is_empty() {
+        messages.push(Message {
+            role: "system".to_string(),
+            content: MessageContent::Text(system_content),
+        });
+    }
+
+    // User message: text vs image
+    let has_images = !args.image_file.is_empty() || !args.image_url.is_empty();
+    if has_images {
+        let mut parts: Vec<ContentPart> = Vec::new();
+        parts.push(ContentPart::Text {
+            r#type: "text".to_string(),
+            text: user_content,
+        });
+        for img_path in &args.image_file {
+            let data = std::fs::read(img_path)
+                .with_context(|| format!("读取图片失败: {}", img_path.display()))?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+            let mime = mime_from_ext(img_path);
+            parts.push(ContentPart::ImageUrl {
+                r#type: "image_url".to_string(),
+                image_url: ImageUrl {
+                    url: format!("data:{};base64,{}", mime, b64),
+                },
+            });
+        }
+        for url in &args.image_url {
+            parts.push(ContentPart::ImageUrl {
+                r#type: "image_url".to_string(),
+                image_url: ImageUrl {
+                    url: url.clone(),
+                },
+            });
+        }
+        messages.push(Message {
+            role: "user".to_string(),
+            content: MessageContent::Parts(parts),
+        });
+    } else {
+        messages.push(Message {
+            role: "user".to_string(),
+            content: MessageContent::Text(user_content),
+        });
+    }
+
+    // Modalities
+    let modalities: Option<Vec<String>> = {
+        let mut mods: Vec<String> = args
+            .modalities
+            .as_ref()
+            .map(|m| m.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        if args.output_image.is_some() && !mods.iter().any(|m| m == "image") {
+            mods.push("image".to_string());
+        }
+        if mods.is_empty() { None } else { Some(mods) }
+    };
+
+    // Extra body (for agent)
+    let is_agent = args.model.split('/').last().map(|s| s.contains("agent")).unwrap_or(false);
+    let workspace = if args.workspace.is_some() {
+        args.workspace.clone()
+    } else if args.use_cwd && is_agent {
+        Some(std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string()).unwrap_or_default())
+    } else {
+        None
+    };
+    let extra = if workspace.is_some() || args.session_id.is_some() || (args.home.is_some() && is_agent) {
+        Some(ExtraBody {
+            workspace: workspace.clone(),
+            session_id: args.session_id.clone(),
+            home: args.home.as_ref().map(|h| {
+                let p = Path::new(h);
+                if p.is_absolute() {
+                    h.clone()
+                } else {
+                    std::env::current_dir().ok().map(|cwd| cwd.join(h).to_string_lossy().to_string()).unwrap_or_default()
+                }
+            }),
+        })
+    } else {
+        None
+    };
+
+    // Verbose output (before moving values into ChatRequest)
+    if args.verbose {
+        eprintln!("llm: model={} socket={}", args.model, args.socket.display());
+        eprintln!("llm: stream={}", !args.no_stream);
+        if modalities.is_some() {
+            eprintln!("llm: modalities={:?}", modalities);
+        }
+        if workspace.is_some() {
+            eprintln!("llm: workspace={:?}", workspace);
+        }
+        if args.session_id.is_some() {
+            eprintln!("llm: session_id={:?}", args.session_id);
+        }
+        if args.home.is_some() {
+            eprintln!("llm: home={:?}", args.home);
+        }
+        eprintln!("llm: messages_len={}", messages.len());
+    }
+
+    let request = ChatRequest {
+        model: args.model.clone(),
+        messages,
+        stream: !args.no_stream,
+        modalities,
+        extra,
+    };
+
+    // Build reqwest client over UDS
+    if !args.socket.exists() {
+        eprintln!("llm: Unix socket 不存在: {}", args.socket.display());
+        std::process::exit(1);
+    }
+
+    let client = reqwest::Client::builder()
+        .unix_socket(args.socket.clone())
+        .timeout(Duration::from_secs_f64(args.timeout))
+        .build()
+        .context("构建 HTTP 客户端失败")?;
+
+    let json_body = serde_json::to_string(&request).context("序列化请求体失败")?;
+
+    if args.verbose {
+        eprintln!("llm: request_body={}", &json_body[..json_body.len().min(2000)]);
+    }
+
+    let response = client
+        .post("http://localhost/v1/chat/completions")
+        .header("Authorization", format!("Bearer {}", api_key))
+        .header("Content-Type", "application/json")
+        .body(json_body)
+        .send()
+        .await
+        .context("发送请求失败")?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let body_text = response.text().await.unwrap_or_default();
+        eprintln!("llm: HTTP {}: {}", status, body_text);
+        std::process::exit(1);
+    }
+
+    // Handle response: stream (SSE) vs non-stream (JSON)
+    if request.stream {
+        // Stream via SSE
+        let mut buf: Vec<u8> = Vec::new();
+        let mut text_output = String::new();
+        let mut saved_image = false;
+        let mut chunks = response.bytes_stream();
+
+        use futures_util::StreamExt;
+
+        while let Some(chunk_result) = chunks.next().await {
+            let chunk = chunk_result.context("读取响应流失败")?;
+            let done = process_sse_chunk(
+                &mut buf,
+                &chunk,
+                &mut text_output,
+                &mut args.output_image,
+                &mut saved_image,
+            )?;
+            if done {
+                break;
+            }
+
+            // Flush text buffer periodically
+            if text_output.len() > 1024 {
+                write_out(&text_output);
+                text_output.clear();
+            }
+        }
+
+        // Flush remaining text
+        if !text_output.is_empty() {
+            write_out(&text_output);
+        }
+
+        // Handle image output
+        if saved_image {
+            if let Some(ref path) = args.output_image {
+                if text_output.is_empty() {
+                    write_out(&format!("{}", path.display()));
+                } else {
+                    write_out(&format!("\n{}", path.display()));
+                }
+            }
+        }
+    } else {
+        // Non-streaming: parse full JSON response
+        let body_text = response.text().await.context("读取响应 body 失败")?;
+        if let Ok(resp) = serde_json::from_str::<ChatResponse>(&body_text) {
+            if let Some(content) = resp.choices.first().and_then(|c| c.message.content.as_deref()) {
+                write_out(content);
+            }
+        } else {
+            // Fallback: output raw (some endpoints return non-standard format)
+            write_out(&body_text);
+        }
+    }
+
+    write_out("\n");
+
+    Ok(())
+}
+
+fn home_or_root() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/root".to_string())
+}

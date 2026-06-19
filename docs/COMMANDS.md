@@ -1,0 +1,193 @@
+# 命令参考
+
+`llm` 为单命令工具（无子命令），通过参数控制行为。
+
+## 使用方式
+
+```bash
+echo '<prompt>' | llm [options]
+llm [options] -f <prompt_file>
+```
+
+## 参数
+
+### 模型与端点
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `-m` / `--model` | string | `jyj.cx/flash` | 模型名 |
+| `--socket` | path | `/run/dj_app_stable.sock` | Unix socket 路径 |
+| `--api-key` | string | 见下方 | API key 认证 |
+| `-t` / `--timeout` | float | `120` | 请求超时秒数 |
+
+API key 优先级：`--api-key` > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (env) > `sk-jiangyj`（默认）。
+
+### Prompt 输入
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| (stdin) | — | 从管道读 prompt（默认方式） |
+| `-f` / `--prompt-file` | path | 从文件读 prompt，不读 stdin |
+
+**注意：** `-f` 与 stdin 二选一。同时给时 `-f` 优先，stdin 被忽略。
+
+### 消息内容
+
+| 参数 | 类型 | 可多次 | 说明 |
+|------|------|--------|------|
+| `-S` / `--system` | string | ✅ | 系统消息，多条自动拼接 |
+| `--system-file` | path | ✅ | 从文件读系统消息 |
+| `--prefix` | string | ❌ | 拼接在 user prompt 前 |
+| `--suffix` | string | ❌ | 拼接在 user prompt 后 |
+| `--prefix-file` | path | ❌ | 从文件读前缀 |
+| `--suffix-file` | path | ❌ | 从文件读后缀 |
+
+拼接顺序：`prefix_file + prefix + user_prompt + suffix + suffix_file`
+
+多个 `-S` 或 `--system-file` 按传入顺序用 `\n\n` 拼接成一条 system 消息。
+
+### 图片输入
+
+| 参数 | 类型 | 可多次 | 说明 |
+|------|------|--------|------|
+| `--image-file` | path | ✅ | 本地图片路径，自动 base64 嵌入 |
+| `--image-url` | string | ✅ | 远程图片 URL |
+
+有图片时 user message 变为 `content` 数组：
+```json
+[
+  {"type": "text", "text": "<prompt>"},
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}},
+  {"type": "image_url", "image_url": {"url": "https://..."}}
+]
+```
+
+### 图片输出（图像生成）
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `--output-image` | path | 保存生成的第一张图像 |
+| `--modalities` | string | 逗号分隔的模态列表，如 `image,text`；传入 `--output-image` 时自动补 `image` |
+
+输出格式：
+- 纯图像模型（无文字）：`<path>\n`
+- 图文模型：`<文字>\n<path>\n`
+
+### Agent 模式参数（已弃用，保留兼容）
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `--session-id` | string | 会话 ID |
+| `--workspace` | path | 指定 agent workspace |
+| `--use-cwd` | bool | 使用当前工作目录作为 workspace（`--workspace` 优先） |
+| `--home` | path | 指定 HOME 目录 |
+
+Agent 模式当前已弃用，这些参数保留但不再维护。
+
+### 输出控制
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `-v` / `--verbose` | bool | 将模型/请求信息输出到 stderr |
+| `--no-stream` | bool | 关闭流式输出，等全部完成再输出 |
+
+## 输出格式
+
+### stdout
+
+仅模型响应 content。无进度、无日志、无前缀后缀。
+
+```
+模型输出的文本内容...
+```
+
+有 `--output-image` 时：
+
+```
+文字描述内容...
+/path/to/saved_image.png
+```
+
+纯图像生成模型（无文字）：
+```
+/path/to/saved_image.png
+```
+
+### stderr（仅 `-v` 时）
+
+```
+llm: model=jyj.cx/lite:or socket=/run/dj_app_stable.sock
+llm: stream=true
+llm: messages_len=1
+llm: request_body={"model":"jyj.cx/lite:or","messages":[...],"stream":true}
+```
+
+### 退出码
+
+| 退出码 | 含义 |
+|--------|------|
+| 0 | 成功 |
+| 1 | 错误（参数错误、请求失败、超时等） |
+| 130 | KeyboardInterrupt（Ctrl+C） |
+| 141 | 下游已关闭（SIGPIPE / `\| head`） |
+
+## 示例
+
+### 基本管道
+
+```bash
+echo '用一句话说什么是机器学习' | llm
+echo '证明勾股定理' | llm -m jyj.cx/think
+```
+
+### 系统消息 + 格式控制
+
+```bash
+echo '地球' | llm -S '只回答一个词'
+echo '苹果' | llm -S '你是中文助手。' -S '只输出一个词。'
+```
+
+### 前缀/后缀
+
+```bash
+echo '苹果' | llm --prefix '用一句话说说' --suffix '（20字以内）'
+echo '苹果' | llm --prefix-file /tmp/pre.txt --suffix-file /tmp/suf.txt
+```
+
+### 多文件上下文
+
+```bash
+llm -m jyj.cx/think:or \
+  --system-file spec.md \
+  --system-file instructions.md \
+  -f prompt.txt
+```
+
+### 图文输入
+
+```bash
+echo '描述这张图片' | llm --image-file photo.jpg
+echo '比较两张图' | llm --image-file a.png --image-file b.png
+echo '描述这张图' | llm --image-url 'https://example.com/image.jpg'
+```
+
+### 图像生成
+
+```bash
+echo '一只红色小猫' | llm -m jyj.cx/gemini-flash-image --output-image /tmp/cat.png
+echo '生成猫图并描述' | llm -m jyj.cx/gemini-flash-image --modalities image,text --output-image /tmp/cat.png
+```
+
+### 非流式
+
+```bash
+echo 'hi' | llm --no-stream
+```
+
+### 保存输出
+
+```bash
+echo '分析内容' | llm -m jyj.cx/think:or | tee output.md
+echo '第一问' | llm ... | tee -a results.md
+echo '第二问' | llm ... | tee -a results.md
+```
