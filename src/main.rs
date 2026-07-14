@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Parser, Debug)]
 #[command(name = "llm", about = "UDS-only LLM CLI: pipe to local LLM over Unix socket")]
 struct Args {
-    /// 模型名
-    #[arg(short = 'm', long, default_value = "jyj.cx/flash")]
-    model: String,
+    /// 模型名（未指定且有 --output-image 时默认 jyj.cx/nano-banano-2，否则 jyj.cx/flash）
+    #[arg(short = 'm', long)]
+    model: Option<String>,
 
     /// 从文件读 user prompt（不读 stdin 时用）
     #[arg(short = 'f', long)]
@@ -365,6 +365,15 @@ async fn main() -> Result<()> {
     let mut args = Args::parse();
     let api_key = get_api_key(&args);
 
+    // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else flash
+    let model = args.model.clone().unwrap_or_else(|| {
+        if args.output_image.is_some() {
+            "jyj.cx/nano-banano-2".to_string()
+        } else {
+            "jyj.cx/flash".to_string()
+        }
+    });
+
     // Read user prompt
     let user_raw: String = if let Some(ref pf) = args.prompt_file {
         std::fs::read_to_string(pf)
@@ -479,7 +488,7 @@ async fn main() -> Result<()> {
     };
 
     // Extra body (for agent)
-    let is_agent = args.model.split('/').last().map(|s| s.contains("agent")).unwrap_or(false);
+    let is_agent = model.split('/').last().map(|s| s.contains("agent")).unwrap_or(false);
     let workspace = if args.workspace.is_some() {
         args.workspace.clone()
     } else if args.use_cwd && is_agent {
@@ -506,7 +515,7 @@ async fn main() -> Result<()> {
 
     // Verbose output (before moving values into ChatRequest)
     if args.verbose {
-        eprintln!("llm: model={} socket={}", args.model, args.socket.display());
+        eprintln!("llm: model={} socket={}", model, args.socket.display());
         eprintln!("llm: stream={}", !args.no_stream);
         if modalities.is_some() {
             eprintln!("llm: modalities={:?}", modalities);
@@ -524,7 +533,7 @@ async fn main() -> Result<()> {
     }
 
     let request = ChatRequest {
-        model: args.model.clone(),
+        model: model.clone(),
         messages,
         stream: !args.no_stream,
         modalities,
