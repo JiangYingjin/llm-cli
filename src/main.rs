@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 // ═══════════════════════════════════════════
 // CLI args
@@ -23,8 +24,12 @@ struct Args {
     prompt_file: Option<PathBuf>,
 
     /// 系统消息，可多次
-    #[arg(short = 'S', long, default_values_t = Vec::<String>::new())]
+    #[arg(short = 's', long, default_values_t = Vec::<String>::new())]
     system: Vec<String>,
+
+    /// 兼容 -S（等价于 -s）
+    #[arg(short = 'S', hide(true), default_values_t = Vec::<String>::new())]
+    s_compat: Vec<String>,
 
     /// 从文件读系统消息，可多次
     #[arg(long)]
@@ -63,7 +68,7 @@ struct Args {
     modalities: Option<String>,
 
     /// Unix socket 路径
-    #[arg(long, default_value = "/run/dj_app_stable.sock")]
+    #[arg(long, default_value = "/run/llm-gateway.sock")]
     socket: PathBuf,
 
     /// API key（默认从 ~/.env 或环境变量读取）
@@ -97,6 +102,10 @@ struct Args {
     /// 关闭流式输出
     #[arg(long)]
     no_stream: bool,
+
+    /// reasoning.effort 取值：max/xhigh/high/medium/low/minimal/none（透传给 OpenRouter）
+    #[arg(long)]
+    reasoning_effort: Option<String>,
 }
 
 // ═══════════════════════════════════════════
@@ -153,6 +162,8 @@ struct ExtraBody {
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<serde_json::Value>,
 }
 
 // ═══════════════════════════════════════════
@@ -176,6 +187,8 @@ struct Choice {
 struct Delta {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     images: Option<Vec<ImageData>>,
 }
@@ -288,6 +301,8 @@ fn process_sse_chunk(
     text_output: &mut String,
     image_output: &mut Option<PathBuf>,
     saved_image: &mut bool,
+    had_reasoning: &mut bool,
+    verbose: bool,
 ) -> Result<bool> {
     buf.extend_from_slice(chunk);
 
@@ -316,6 +331,27 @@ fn process_sse_chunk(
                 // Parse JSON chunk
                 if let Ok(chunk_data) = serde_json::from_slice::<ChatChunk>(data) {
                     if let Some(ref cho) = chunk_data.choices.first() {
+                        if let Some(ref r) = cho.delta.reasoning {
+                            if !*had_reasoning {
+                                *had_reasoning = true;
+                                if verbose {
+                                    eprintln!("\n{}", "─".repeat(40));
+                                    eprintln!("推理过程");
+                                    eprintln!("{}", "─".repeat(40));
+                                }
+                            }
+                            eprint!("{}", r);
+                            io::stderr().flush().ok();
+                        } else if *had_reasoning && cho.delta.content.is_some() {
+                            // reasoning → content 切换时补齐间隔
+                            eprintln!("\n");
+                            *had_reasoning = false;
+                            if verbose {
+                                eprintln!("{}", "─".repeat(40));
+                                eprintln!("响应正文");
+                                eprintln!("{}", "─".repeat(40));
+                            }
+                        }
                         if let Some(ref c) = cho.delta.content {
                             text_output.push_str(c);
                         }
@@ -416,6 +452,7 @@ async fn main() -> Result<()> {
 
     // System messages
     let mut system_parts: Vec<String> = args.system.clone();
+    system_parts.extend(args.s_compat.clone());
     for path in &args.system_file {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读取 system 文件失败: {}", path.display()))?;
@@ -496,7 +533,8 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let extra = if workspace.is_some() || args.session_id.is_some() || (args.home.is_some() && is_agent) {
+    let reasoning = args.reasoning_effort.as_ref().map(|effort| json!({"effort": effort}));
+    let extra = if workspace.is_some() || args.session_id.is_some() || (args.home.is_some() && is_agent) || reasoning.is_some() {
         Some(ExtraBody {
             workspace: workspace.clone(),
             session_id: args.session_id.clone(),
@@ -508,6 +546,7 @@ async fn main() -> Result<()> {
                     std::env::current_dir().ok().map(|cwd| cwd.join(h).to_string_lossy().to_string()).unwrap_or_default()
                 }
             }),
+            reasoning,
         })
     } else {
         None
@@ -528,6 +567,9 @@ async fn main() -> Result<()> {
         }
         if args.home.is_some() {
             eprintln!("llm: home={:?}", args.home);
+        }
+        if args.reasoning_effort.is_some() {
+            eprintln!("llm: reasoning.effort={:?}", args.reasoning_effort);
         }
         eprintln!("llm: messages_len={}", messages.len());
     }
@@ -580,6 +622,8 @@ async fn main() -> Result<()> {
         let mut buf: Vec<u8> = Vec::new();
         let mut text_output = String::new();
         let mut saved_image = false;
+        let mut had_reasoning = false;
+        let verbose = args.verbose;
         let mut chunks = response.bytes_stream();
 
         use futures_util::StreamExt;
@@ -592,6 +636,8 @@ async fn main() -> Result<()> {
                 &mut text_output,
                 &mut args.output_image,
                 &mut saved_image,
+                &mut had_reasoning,
+                verbose,
             )?;
             if done {
                 break;
@@ -607,6 +653,11 @@ async fn main() -> Result<()> {
         // Flush remaining text
         if !text_output.is_empty() {
             write_out(&text_output);
+        }
+
+        // reasoning 结尾无正文时的收尾
+        if had_reasoning {
+            eprintln!("\n");
         }
 
         // Handle image output
