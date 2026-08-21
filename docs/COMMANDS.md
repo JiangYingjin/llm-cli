@@ -16,7 +16,7 @@ llm [options] -f <prompt_file>
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `-m` / `--model` | string | `jyj.cx/flash` | 模型名 |
-| `--socket` | path | `/run/dj_app_stable.sock` | Unix socket 路径 |
+| `--socket` | path | `/run/llm-gateway.sock` | Unix socket 路径 |
 | `--api-key` | string | 见下方 | API key 认证 |
 | `-t` / `--timeout` | float | `120` | 请求超时秒数 |
 
@@ -116,7 +116,7 @@ Agent 模式当前已弃用，这些参数保留但不再维护。
 ### stderr（仅 `-v` 时）
 
 ```
-llm: model=jyj.cx/lite:or socket=/run/dj_app_stable.sock
+llm: model=jyj.cx/lite:or socket=/run/llm-gateway.sock
 llm: stream=true
 llm: messages_len=1
 llm: request_body={"model":"jyj.cx/lite:or","messages":[...],"stream":true}

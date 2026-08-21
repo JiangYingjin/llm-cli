@@ -2,13 +2,13 @@
 
 ## 项目定位
 
-将本地 Django 进程作为 LLM 代理网关的极简 CLI 客户端。通过 Unix socket 直连本机 Django，发送 OpenAI 兼容的 chat completion 请求，流式接收 SSE 响应并输出到 stdout。
+将本地 llm-gateway 进程作为 LLM 代理网关的极简 CLI 客户端。通过 Unix socket 直连本机 llm-gateway，发送 OpenAI 兼容的 chat completion 请求，流式接收 SSE 响应并输出到 stdout。
 
 **一句话：** 比 `curl https://dj.jyj.cx/v1/chat/completions` 更快、更轻、零网络开销的本地 LLM 管道 CLI。
 
 ## 设计原则
 
-1. **UDS-only** — 绝不经过公网 TCP/TLS。所有请求通过 `/run/dj_app_stable.sock` 直连 Django 进程
+1. **UDS-only** — 绝不经过公网 TCP/TLS。所有请求通过 `/run/llm-gateway.sock` 直连 llm-gateway 进程
 2. **管道友好** — stdin 进、stdout 出、stderr 打日志。一次输入 → 一次请求 → 一次输出
 3. **零运行时依赖** — 编译为单二进制，`scp` 即可部署
 4. **fail-fast** — 默认不 fallback，出错立刻报 exit code + stderr 信息。`--allow-fallback` 原 Python 版有，但本工具不实现（UDS 失败应修 socket 而非回落）
@@ -49,23 +49,23 @@ reqwest Client (unix_socket) ─── HTTP POST over UDS
   └─── stream=false ─── 完整 JSON 解析 ─── write_out() → stdout
 ```
 
-### 与 Django 的关系
+### 与 llm-gateway 的关系
 
 ```
-llm CLI                       Django (PM2: dj_app_stable)
+llm CLI                       llm-gateway (PM2: llm-gateway-blue/green)
   │                                │
   │  POST (UDS)                    │
   ├───────────────────────────────→│  /v1/chat/completions
   │ ←──────────────────────────────│  SSE stream / JSON
   │                                │
-  │                                ├── one-api / dj.jyj.cx/v1
-  │                                │      │
-  │                                │      └── upstream LLM API
+  │                                ├── 上游通道（ark / OpenRouter / Gemini /
+  │                                │        DeepSeek 等，含 failover 与亲和）
   │                                │
-  │                                └── /run/dj_app_stable.sock (UDS)
+  │                                └── /run/llm-gateway.sock (UDS)
 ```
 
-`llm` 只做本地 UDS 转发，不做 LLM 调用。Django 负责路由到上游（one-api / dj.jyj.cx 等）。
+`llm` 只做本地 UDS 转发，不做 LLM 调用。llm-gateway 负责路由到上游
+（通道注册表、会话亲和、限速切换，见 llm-gateway 仓库的 PROP-* 与并发架构文档）。
 
 ## 设计决策
 
@@ -98,7 +98,7 @@ llm CLI                       Django (PM2: dj_app_stable)
          │ Unix socket
          ▼
 ┌─────────────────────┐
-│  Django (dj_app)    │ 本地进程，PM2 管理
+│  llm-gateway       │ 本地进程，PM2 管理
 │  /v1/chat/...       │
 └────────┬────────────┘
          │ HTTP (one-api / proxy)

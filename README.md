@@ -1,13 +1,13 @@
 # llm-cli
 
-UDS-only LLM CLI 工具。将本地 Django 后端作为 LLM 代理网关，通过 Unix socket 发送 OpenAI 兼容的 chat completion 请求，只输出 content 到 stdout，适合管道/重定向形成脚本 LLM 流水线。
+UDS-only LLM CLI 工具。将本地 llm-gateway 作为 LLM 代理网关，通过 Unix socket 发送 OpenAI 兼容的 chat completion 请求，只输出 content 到 stdout，适合管道/重定向形成脚本 LLM 流水线。
 
 ## 安装
 
 ### 前置条件
 
 - Linux（编译产物为 ELF x86-64）
-- 运行中的 Django 后端（提供 `/run/dj_app_stable.sock`）
+- 运行中的 llm-gateway（提供 `/run/llm-gateway.sock`）
 
 ### 安装
 
@@ -40,7 +40,7 @@ scp target/release/llm user@host:~/.local/bin/llm
 | 配置项 | 来源 | 默认值 |
 |--------|------|--------|
 | API key | `--api-key` > `JYJ_API_KEY` > `LLM_REQUEST_API_KEY` > 默认 | `sk-jiangyj` |
-| Unix socket | `--socket` | `/run/dj_app_stable.sock` |
+| Unix socket | `--socket` | `/run/llm-gateway.sock` |
 | 默认模型 | `-m` / `LLM_REQUEST_MODEL` | `jyj.cx/flash` |
 | 超时 | `-t` / `LLM_REQUEST_TIMEOUT` | `120` 秒 |
 
@@ -75,7 +75,7 @@ echo '分析内容' | llm -m jyj.cx/think:or | tee output.md
 
 | 现象 | 原因 | 解决 |
 |------|------|------|
-| `llm: Unix socket 不存在` | Django 未运行 | 检查 `/run/dj_app_stable.sock` 是否存在 |
+| `llm: Unix socket 不存在` | llm-gateway 未运行 | 检查 `/run/llm-gateway.sock` 是否存在 |
 | `llm: user prompt 为空` | 未提供 stdin 也未用 `-f` | 管道内容或用 `-f` 指定文件 |
 | `llm: HTTP 4xx/5xx` | 上游报错 | 加 `-v` 看请求体和错误详情 |
 | `operation timed out` | 上游响应超时 | 增大 `-t` 值 |

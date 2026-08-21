@@ -84,7 +84,7 @@ echo 'hi' | llm -m jyj.cx/lite:or -v
     → 读 stdin → "hi\n"
     → 构建 text-only Message
     → ChatRequest{model:"jyj.cx/lite:or", messages:[...], stream:true}
-    → reqwest Client(unix_socket=/run/dj_app_stable.sock)
+    → reqwest Client(unix_socket=/run/llm-gateway.sock)
     → POST http://localhost/v1/chat/completions (UDS)
     → for chunk in response.bytes_stream():
         → process_sse_chunk() → data: {...} → choices[0].delta.content
