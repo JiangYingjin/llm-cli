@@ -40,7 +40,7 @@ Args::parse() ─── CLAP 参数解析
 拼 ChatRequest 体 ─── serde 序列化为 JSON
   │
   ▼
-reqwest Client (unix_socket) ─── HTTP POST over UDS
+hyper HTTP/1.1 client (UDS, read_buf_exact_size=256) ─── HTTP POST over UDS
   │
   ├─── stream=true ─── SSE 逐 chunk 解析 ─── write_out() → stdout
   │                       │
@@ -87,6 +87,7 @@ llm CLI                       llm-gateway (PM2: llm-gateway-blue/green)
 | 2026-06-19 | 无 `--allow-fallback` | 本工具定位 UDS 唯一，无需回落公网 |
 | 2026-06-19 | 无 daemon 模式 | 当前单次 CLI 足够，高并发场景再考虑 |
 | 2026-06-19 | `content` 字段用 untagged enum | 兼容纯文本(String)与图文(Vec)两种 OpenAI 格式 |
+| 2026-08-21 | 改用 `hyper` 直用（废弃 reqwest） | reqwest/hyper 默认 read buffer 会把网关连续 SSE 事件合并成大 chunk，`bytes_stream` 一次返回整块、表现为一次性输出；改用 `hyper` 底层 `http1::Builder::read_buf_exact_size(256)` + `body.frame()` 逐帧读取并立即 `write_out`，实现真流式 |
 
 ## 与上游系统的关系
 
@@ -114,9 +115,10 @@ llm CLI                       llm-gateway (PM2: llm-gateway-blue/green)
 | 包 | 版本 | 用途 | 替代方案 |
 |----|------|------|----------|
 | clap | 4 | 参数解析 | 手写 arg parse（不可维护） |
-| reqwest | 0.12 | HTTP 客户端 + UDS | hyper 直用（开发成本高） |
-| tokio | 1 | async runtime | sync 阻塞（无法流式） |
-| futures-util | 0.3 | StreamExt（bytes_stream）| tokio-stream |
+| hyper | 1 | HTTP/1.1 客户端 + `read_buf_exact_size` 控制流式粒度 | reqwest（read buffer 聚合 SSE，非真流式） |
+| hyper-util | 0.1 | `TokioIo` 适配 UDS | 手写 IO 适配 |
+| http / http-body-util / bytes | 1 | Request 构造 + `Full` body + 帧读取 | 手写 HTTP |
+| tokio | 1 | async runtime + UDS + timeout | sync 阻塞（无法流式） |
 | serde / serde_json | 1 | JSON 序列化/反序列化 | 手写 JSON（不安全） |
 | base64 | 0.22 | 图片 base64 编码 | 手写编码 |
 | anyhow | 1 | 错误传播 | Box<dyn Error> |

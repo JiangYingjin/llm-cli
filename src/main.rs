@@ -4,9 +4,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine;
+use bytes::Bytes;
 use clap::Parser;
+use http::{Method, Request, Uri};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::net::UnixStream;
 
 // ═══════════════════════════════════════════
 // CLI args
@@ -289,6 +296,18 @@ fn write_out(s: &str) {
     if lock.flush().is_err() {
         std::process::exit(141);
     }
+}
+
+// 收集完整响应 body（非流式场景）
+async fn collect_body(mut body: Incoming) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(frame_result) = body.frame().await {
+        let frame = frame_result.context("读取响应 body 失败")?;
+        if let Ok(data) = frame.into_data() {
+            out.extend_from_slice(&data);
+        }
+    }
+    Ok(out)
 }
 
 // ═══════════════════════════════════════════
@@ -582,17 +601,11 @@ async fn main() -> Result<()> {
         extra,
     };
 
-    // Build reqwest client over UDS
+    // Build hyper HTTP/1.1 client over UDS
     if !args.socket.exists() {
         eprintln!("llm: Unix socket 不存在: {}", args.socket.display());
         std::process::exit(1);
     }
-
-    let client = reqwest::Client::builder()
-        .unix_socket(args.socket.clone())
-        .timeout(Duration::from_secs_f64(args.timeout))
-        .build()
-        .context("构建 HTTP 客户端失败")?;
 
     let json_body = serde_json::to_string(&request).context("序列化请求体失败")?;
 
@@ -600,60 +613,87 @@ async fn main() -> Result<()> {
         eprintln!("llm: request_body={}", &json_body[..json_body.len().min(2000)]);
     }
 
-    let response = client
-        .post("http://localhost/v1/chat/completions")
+    // 连接 UDS
+    let connect_fut = UnixStream::connect(args.socket.clone());
+    let stream = tokio::time::timeout(Duration::from_secs_f64(args.timeout), connect_fut)
+        .await
+        .context("连接 Unix socket 超时")?
+        .context("连接 Unix socket 失败")?;
+    let io = TokioIo::new(stream);
+
+    // HTTP/1.1 握手。read_buf_exact_size 控制读取粒度：reqwest/hyper 默认 read buffer
+    // 会把网关连续发来的多个 SSE 事件合并成一个大 chunk（表现为一次性输出），
+    // 这里精确到 256B 一读，保证真正的流式输出。
+    let mut http1_builder = http1::Builder::new();
+    http1_builder.read_buf_exact_size(Some(256));
+    let (mut sender, conn) = http1_builder
+        .handshake::<_, Full<Bytes>>(io)
+        .await
+        .context("HTTP 握手失败")?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let uri: Uri = "http://localhost/v1/chat/completions".parse().context("构造 URI 失败")?;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
         .header("Authorization", format!("Bearer {}", api_key))
         .header("Content-Type", "application/json")
-        .body(json_body)
-        .send()
+        .body(Full::new(Bytes::from(json_body)))
+        .context("构造请求失败")?;
+
+    let send_fut = sender.send_request(req);
+    let response = tokio::time::timeout(Duration::from_secs_f64(args.timeout), send_fut)
         .await
+        .context("发送请求超时")?
         .context("发送请求失败")?;
 
     let status = response.status();
     if !status.is_success() {
-        let body_text = response.text().await.unwrap_or_default();
+        let body = collect_body(response.into_body()).await?;
+        let body_text = String::from_utf8_lossy(&body).to_string();
         eprintln!("llm: HTTP {}: {}", status, body_text);
         std::process::exit(1);
     }
 
     // Handle response: stream (SSE) vs non-stream (JSON)
     if request.stream {
-        // Stream via SSE
+        // Stream via SSE：hyper body frame 逐块读取 + 立即输出
         let mut buf: Vec<u8> = Vec::new();
         let mut text_output = String::new();
         let mut saved_image = false;
         let mut had_reasoning = false;
         let verbose = args.verbose;
-        let mut chunks = response.bytes_stream();
 
-        use futures_util::StreamExt;
-
-        while let Some(chunk_result) = chunks.next().await {
-            let chunk = chunk_result.context("读取响应流失败")?;
-            let done = process_sse_chunk(
-                &mut buf,
-                &chunk,
-                &mut text_output,
-                &mut args.output_image,
-                &mut saved_image,
-                &mut had_reasoning,
-                verbose,
-            )?;
-            if done {
-                break;
+        let read_fut = async {
+            let mut body = response.into_body();
+            while let Some(frame_result) = body.frame().await {
+                let frame = frame_result.context("读取响应流失败")?;
+                let Ok(data) = frame.into_data() else { continue };
+                let done = process_sse_chunk(
+                    &mut buf,
+                    &data,
+                    &mut text_output,
+                    &mut args.output_image,
+                    &mut saved_image,
+                    &mut had_reasoning,
+                    verbose,
+                )?;
+                if done {
+                    break;
+                }
+                // 立即输出，不攒缓冲 —— 保证流式可见
+                if !text_output.is_empty() {
+                    write_out(&text_output);
+                    text_output.clear();
+                }
             }
-
-            // Flush text buffer periodically
-            if text_output.len() > 1024 {
-                write_out(&text_output);
-                text_output.clear();
-            }
-        }
-
-        // Flush remaining text
-        if !text_output.is_empty() {
-            write_out(&text_output);
-        }
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs_f64(args.timeout), read_fut)
+            .await
+            .context("读取响应流超时")??;
 
         // reasoning 结尾无正文时的收尾
         if had_reasoning {
@@ -672,7 +712,8 @@ async fn main() -> Result<()> {
         }
     } else {
         // Non-streaming: parse full JSON response
-        let body_text = response.text().await.context("读取响应 body 失败")?;
+        let body = collect_body(response.into_body()).await?;
+        let body_text = String::from_utf8_lossy(&body).to_string();
         if let Ok(resp) = serde_json::from_str::<ChatResponse>(&body_text) {
             if let Some(content) = resp.choices.first().and_then(|c| c.message.content.as_deref()) {
                 write_out(content);

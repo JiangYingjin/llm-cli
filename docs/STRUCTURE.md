@@ -60,14 +60,16 @@ main()
   ├── verbose 输出到 stderr                 行 508–524
   ├── 序列化 ChatRequest                    行 526–532
   ├── 检查 socket 存在                      行 535–538
-  ├── 建 reqwest UDS client                 行 540–544
-  ├── POST /v1/chat/completions over UDS    行 552–559
-  ├── 检查 HTTP status                      行 561–566
-  ├── 流式 → SSE 解析 + 输出               行 569–612
+  ├── 建 hyper HTTP/1.1 UDS client          行 540–600
+  │   ├── tokio UnixStream 连接 + TokioIo
+  │   └── http1::Builder::read_buf_exact_size(256)（真流式关键）
+  ├── POST /v1/chat/completions over UDS    行 602–630
+  ├── 检查 HTTP status                      行 632–640
+  ├── 流式 → body.frame() 逐帧解析 + 立即输出  行 642–690
   │   ├── process_sse_chunk() 循环
-  │   ├── 文本 write_out（每 1KB flush）
+  │   ├── 文本每帧即 write_out（无 1KB 攒缓冲）
   │   └── 图像写入文件 + 路径输出
-  └── 非流式 → 完整 JSON 解析 + 输出       行 613–624
+  └── 非流式 → collect_body + 完整 JSON 解析  行 700–715
 ```
 
 ---
@@ -84,11 +86,11 @@ echo 'hi' | llm -m jyj.cx/lite:or -v
     → 读 stdin → "hi\n"
     → 构建 text-only Message
     → ChatRequest{model:"jyj.cx/lite:or", messages:[...], stream:true}
-    → reqwest Client(unix_socket=/run/llm-gateway.sock)
+    → hyper HTTP/1.1 client (UDS=/run/llm-gateway.sock, read_buf_exact_size=256)
     → POST http://localhost/v1/chat/completions (UDS)
-    → for chunk in response.bytes_stream():
+    → for frame in body.frame():
         → process_sse_chunk() → data: {...} → choices[0].delta.content
-        → write_out() to stdout
+        → write_out() to stdout（每帧立即输出）
     → write_out("\n")
 ```
 
@@ -184,4 +186,4 @@ echo 'hi' | llm -m jyj.cx/lite:or --no-stream
 
 ### 切到 TCP 模式（不推荐）
 
-如需要直连公网而非 UDS，修改 `Client::builder().unix_socket()` → 用 `base_url` + 标准 TCP TLS 连接。注意需添加 TLS 依赖。
+如需要直连公网而非 UDS，把 `UnixStream::connect(socket)` 换成 `tokio::net::TcpStream::connect(addr)`，`TokioIo::new` 包装即可。注意需保持 `http1::Builder::read_buf_exact_size(256)` 以保留流式；HTTPS 需另加 TLS 依赖。
