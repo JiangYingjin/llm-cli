@@ -41,7 +41,7 @@ scp target/release/llm user@host:~/.local/bin/llm
 |--------|------|--------|
 | API key | `--api-key` > `JYJ_API_KEY` > `LLM_REQUEST_API_KEY` > 默认 | `sk-jiangyj` |
 | Unix socket | `--socket` | `/run/llm-gateway.sock` |
-| 默认模型 | `-m` / `LLM_REQUEST_MODEL` | `jyj.cx/flash` |
+| 默认模型 | `-m` / `LLM_REQUEST_MODEL` | `flash` |
 | 超时 | `-t` / `LLM_REQUEST_TIMEOUT` | `120` 秒 |
 
 `~/.env` 在启动时自动加载（PATH 格式 `KEY=VALUE`，不覆盖已有环境变量）。
@@ -53,7 +53,7 @@ scp target/release/llm user@host:~/.local/bin/llm
 echo '用一句话说什么是机器学习' | llm
 
 # 指定模型
-echo '证明勾股定理' | llm -m jyj.cx/think
+echo '证明勾股定理' | llm -m think
 
 # 系统消息 + 前缀/后缀
 echo '地球' | llm -S '只回答一个词' --prefix '同义词：'
@@ -65,10 +65,10 @@ llm -f prompt.txt
 echo '描述这张图片' | llm --image-file photo.png
 
 # 图像生成
-echo '一只猫' | llm -m jyj.cx/gemini-flash-image --output-image /tmp/cat.png
+echo '一只猫' | llm -m gemini-flash-image --output-image /tmp/cat.png
 
 # 管道到 tee 保存
-echo '分析内容' | llm -m jyj.cx/think:or | tee output.md
+echo '分析内容' | llm -m think:or | tee output.md
 ```
 
 ## 故障排除
