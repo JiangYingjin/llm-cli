@@ -9,7 +9,7 @@
 ## 设计原则
 
 1. **UDS-only** — 绝不经过公网 TCP/TLS。所有请求通过 `/run/llm-gateway.sock` 直连 llm-gateway 进程
-2. **管道友好** — stdin 进、stdout 出、stderr 打日志。一次输入 → 一次请求 → 一次输出
+2. **管道友好** — 位置参数/多个 `-f`/stdin 进、stdout 出、stderr 打日志。一次请求 → 一次输出
 3. **零运行时依赖** — 编译为单二进制，`scp` 即可部署
 4. **fail-fast** — 默认不 fallback，出错立刻报 exit code + stderr 信息。`--allow-fallback` 原 Python 版有，但本工具不实现（UDS 失败应修 socket 而非回落）
 5. **SIGPIPE 静默退出** — 下游关闭（`| head`）时不刷栈，exit 141
@@ -25,16 +25,16 @@
 │   ├── ARCHITECTURE.md # 本文件
 │   └── COMMANDS.md     # 命令参考
 └── src/
-    └── main.rs         # 全部 633 行源码，单文件
+    └── main.rs         # 全部源码，单文件
 ```
 
 ### 模块间数据流
 
 ```
-stdin / -f prompt.txt
+位置参数 / 多个 -f / stdin（按 argv 顺序拼接）
   │
   ▼
-Args::parse() ─── CLAP 参数解析
+Args::command().get_matches() ─── CLAP 参数解析
   │
   ▼
 拼 ChatRequest 体 ─── serde 序列化为 JSON
