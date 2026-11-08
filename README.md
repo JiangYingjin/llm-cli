@@ -68,6 +68,8 @@ cat extra.txt | llm -f base.md "补充"
 
 # 图文混合输入
 echo '描述这张图片' | llm --image-file photo.png
+llm '描述这张图片' -f photo.png
+llm -f instructions.txt -f screenshot.png '重点检查右下角'
 
 # 图像生成
 echo '一只猫' | llm -m gemini-flash-image --output-image /tmp/cat.png

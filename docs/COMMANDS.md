@@ -29,15 +29,16 @@ API key 优先级：`--api-key` > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (e
 |------|------|--------|------|
 | (stdin) | — | ❌ | 管道输入，自动追加在显式来源之后；TTY 下不读取 |
 | 位置参数 `<prompt>` | string | ✅ | 用户消息片段；连续位置参数用空格合并 |
-| `-f` / `--prompt-file` | path | ✅ | 从文件读用户消息片段 |
+| `-f` / `--prompt-file` | path | ✅ | 从文件读用户消息片段；PNG/JPEG/GIF/WebP/BMP 按图片附件读取 |
 | `-f -` 或位置参数 `-` | — | ✅ | 在该位置插入 stdin |
 | `--no-stdin` | bool | ❌ | 完全不读取 stdin（含 `-` 标记） |
 
-**拼接顺序：** 位置参数与 `-f` 按**命令行出现顺序**累积，段间用 `\n\n` 连接；连续位置参数之间用空格连接；未显式标记的管道 stdin 追加在最后。
+**拼接顺序：** 位置参数与 `-f` 按**命令行出现顺序**累积；连续文本段之间按原规则用空格或 `\n\n` 连接。`-f` 图片会作为图片内容块插入该位置，图片前后的文本仍属于同一条 user 消息。未显式标记的管道 stdin 追加在最后。
 
 ```bash
 llm "先读要求" -f spec.md -f data.txt      # 要求 → spec → data
 llm -f part1.md "继续" -f part2.md         # part1 → 继续 → part2
+llm -f instructions.txt -f screenshot.png "重点检查右下角" # 文本 → 图片 → 文本
 cat extra.txt | llm -f base.md "补充"      # base → 补充 → extra
 llm --no-stdin "只使用这条"                # 忽略管道输入
 ```
@@ -63,6 +64,8 @@ llm --no-stdin "只使用这条"                # 忽略管道输入
 |------|------|--------|------|
 | `--image-file` | path | ✅ | 本地图片路径，自动 base64 嵌入 |
 | `--image-url` | string | ✅ | 远程图片 URL |
+
+`-f` 遇到 `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp` 或 `.bmp` 文件时，会按图片附件读取并 base64 编码；扩展名大小写不敏感。其它 `-f` 文件仍按 UTF-8 文本读取。一次调用中的位置参数、文本文件和 `-f` 图片会序列化到**一条** `role: "user"` 消息中，并依次作为 `content` 数组里的文本/图片部分；这不是额外创建一条 user message。显式 `--image-file` / `--image-url` 仍追加在这些 prompt 内容之后。
 
 有图片时 user message 变为 `content` 数组：
 ```json
@@ -178,6 +181,8 @@ llm -m jyj.cx/think:or \
 
 ```bash
 echo '描述这张图片' | llm --image-file photo.jpg
+llm '描述这张图片' -f photo.jpg
+llm -f prompt.txt -f a.png '再看这张' -f b.webp
 echo '比较两张图' | llm --image-file a.png --image-file b.png
 echo '描述这张图' | llm --image-url 'https://example.com/image.jpg'
 ```

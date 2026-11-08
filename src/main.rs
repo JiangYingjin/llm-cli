@@ -26,7 +26,7 @@ struct Args {
     #[arg(short = 'm', long)]
     model: Option<String>,
 
-    /// 从文件读 user prompt，可多次；`-f -` 表示在此处插入 stdin
+    /// 从文件读 user 内容，可多次；图片扩展名自动作为附件；`-f -` 在此处插入 stdin
     #[arg(short = 'f', long)]
     prompt_file: Vec<PathBuf>,
 
@@ -279,14 +279,43 @@ fn get_api_key(args: &Args) -> String {
 // Image MIME helper
 // ═══════════════════════════════════════════
 
+fn image_mime_from_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("png") {
+        Some("image/png")
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        Some("image/jpeg")
+    } else if ext.eq_ignore_ascii_case("gif") {
+        Some("image/gif")
+    } else if ext.eq_ignore_ascii_case("webp") {
+        Some("image/webp")
+    } else if ext.eq_ignore_ascii_case("bmp") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
 fn mime_from_ext(path: &Path) -> &str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        _ => "image/png",
+    image_mime_from_ext(path).unwrap_or("image/png")
+}
+
+fn image_content_part(path: &Path) -> Result<ContentPart> {
+    let data = std::fs::read(path).with_context(|| format!("读取图片失败: {}", path.display()))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+    let mime = mime_from_ext(path);
+    Ok(ContentPart::ImageUrl {
+        r#type: "image_url".to_string(),
+        image_url: ImageUrl {
+            url: format!("data:{};base64,{}", mime, b64),
+        },
+    })
+}
+
+fn text_content_part(text: String) -> ContentPart {
+    ContentPart::Text {
+        r#type: "text".to_string(),
+        text,
     }
 }
 
@@ -445,7 +474,40 @@ fn append_segment(out: &mut String, text: &str, is_inline: bool, prev_inline: &m
     *prev_inline = is_inline;
 }
 
-fn build_user_prompt(matches: &ArgMatches, args: &Args) -> Result<String> {
+fn flush_text_part(parts: &mut Vec<ContentPart>, text: &mut String) {
+    if !text.is_empty() {
+        parts.push(text_content_part(std::mem::take(text)));
+    }
+}
+
+fn prepend_text_part(parts: &mut Vec<ContentPart>, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    if let Some(ContentPart::Text { text, .. }) = parts.first_mut() {
+        text.insert_str(0, prefix);
+    } else {
+        parts.insert(0, text_content_part(prefix.to_string()));
+    }
+}
+
+fn append_text_part(parts: &mut Vec<ContentPart>, suffix: &str) {
+    if suffix.is_empty() {
+        return;
+    }
+    if let Some(ContentPart::Text { text, .. }) = parts.last_mut() {
+        text.push_str(suffix);
+    } else {
+        parts.push(text_content_part(suffix.to_string()));
+    }
+}
+
+fn build_user_content_parts(
+    matches: &ArgMatches,
+    args: &Args,
+    prefix: &str,
+    suffix: &str,
+) -> Result<Vec<ContentPart>> {
     let inline_indices: Vec<usize> = matches
         .indices_of("prompt")
         .map(|indices| indices.collect())
@@ -464,7 +526,8 @@ fn build_user_prompt(matches: &ArgMatches, args: &Args) -> Result<String> {
     }
     sources.sort_by_key(|(index, _)| *index);
 
-    let mut user_raw = String::new();
+    let mut parts = Vec::new();
+    let mut text_buffer = String::new();
     let mut prev_inline = false;
     let mut explicit_stdin_used = false;
 
@@ -475,35 +538,43 @@ fn build_user_prompt(matches: &ArgMatches, args: &Args) -> Result<String> {
                     if !args.no_stdin && !explicit_stdin_used {
                         explicit_stdin_used = true;
                         let text = read_stdin_text()?;
-                        append_segment(&mut user_raw, &text, false, &mut prev_inline);
+                        append_segment(&mut text_buffer, &text, false, &mut prev_inline);
                     }
                 } else {
-                    append_segment(&mut user_raw, &text, true, &mut prev_inline);
+                    append_segment(&mut text_buffer, &text, true, &mut prev_inline);
                 }
             }
             MsgSource::File(path) => {
-                let text = if path == Path::new("-") {
+                if path == Path::new("-") {
                     if args.no_stdin || explicit_stdin_used {
-                        String::new()
+                        continue;
                     } else {
                         explicit_stdin_used = true;
-                        read_stdin_text()?
+                        let text = read_stdin_text()?;
+                        append_segment(&mut text_buffer, &text, false, &mut prev_inline);
                     }
+                } else if image_mime_from_ext(&path).is_some() {
+                    flush_text_part(&mut parts, &mut text_buffer);
+                    parts.push(image_content_part(&path)?);
+                    prev_inline = false;
                 } else {
-                    std::fs::read_to_string(&path)
-                        .with_context(|| format!("读取 prompt 文件失败: {}", path.display()))?
-                };
-                append_segment(&mut user_raw, &text, false, &mut prev_inline);
+                    let text = std::fs::read_to_string(&path)
+                        .with_context(|| format!("读取 prompt 文件失败: {}", path.display()))?;
+                    append_segment(&mut text_buffer, &text, false, &mut prev_inline);
+                }
             }
         }
     }
 
     if !args.no_stdin && !explicit_stdin_used && !io::stdin().is_terminal() {
         let text = read_stdin_text()?;
-        append_segment(&mut user_raw, &text, false, &mut prev_inline);
+        append_segment(&mut text_buffer, &text, false, &mut prev_inline);
     }
 
-    Ok(user_raw)
+    flush_text_part(&mut parts, &mut text_buffer);
+    prepend_text_part(&mut parts, prefix);
+    append_text_part(&mut parts, suffix);
+    Ok(parts)
 }
 
 // ═══════════════════════════════════════════
@@ -532,9 +603,6 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Read user prompt: 位置参数与 -f 按命令行出现顺序累积，管道 stdin 追加在最后
-    let user_raw = build_user_prompt(&matches, &args)?;
-
     // Prefix
     let mut prefix = String::new();
     if let Some(ref pf) = args.prefix_file {
@@ -559,8 +627,25 @@ async fn main() -> Result<()> {
         );
     }
 
-    let user_content = format!("{}{}{}", prefix, user_raw, suffix);
-    if user_content.trim().is_empty() {
+    // Prompt 文本与 -f 图片按 argv 顺序组装为同一条 user message 的 content parts。
+    let mut user_parts = build_user_content_parts(&matches, &args, &prefix, &suffix)?;
+    for img_path in &args.image_file {
+        user_parts.push(image_content_part(img_path)?);
+    }
+    for url in &args.image_url {
+        user_parts.push(ContentPart::ImageUrl {
+            r#type: "image_url".to_string(),
+            image_url: ImageUrl { url: url.clone() },
+        });
+    }
+
+    let has_images = user_parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::ImageUrl { .. }));
+    let has_text = user_parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::Text { text, .. } if !text.trim().is_empty()));
+    if !has_text && !has_images {
         eprintln!("llm: user prompt 为空");
         std::process::exit(1);
     }
@@ -587,42 +672,23 @@ async fn main() -> Result<()> {
         });
     }
 
-    // User message: text vs image
-    let has_images = !args.image_file.is_empty() || !args.image_url.is_empty();
+    // 一次 CLI 调用只发一条 user message；有图时 content 是按序排列的多模态 parts。
     if has_images {
-        let mut parts: Vec<ContentPart> = Vec::new();
-        parts.push(ContentPart::Text {
-            r#type: "text".to_string(),
-            text: user_content,
-        });
-        for img_path in &args.image_file {
-            let data = std::fs::read(img_path)
-                .with_context(|| format!("读取图片失败: {}", img_path.display()))?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
-            let mime = mime_from_ext(img_path);
-            parts.push(ContentPart::ImageUrl {
-                r#type: "image_url".to_string(),
-                image_url: ImageUrl {
-                    url: format!("data:{};base64,{}", mime, b64),
-                },
-            });
-        }
-        for url in &args.image_url {
-            parts.push(ContentPart::ImageUrl {
-                r#type: "image_url".to_string(),
-                image_url: ImageUrl {
-                    url: url.clone(),
-                },
-            });
-        }
         messages.push(Message {
             role: "user".to_string(),
-            content: MessageContent::Parts(parts),
+            content: MessageContent::Parts(user_parts),
         });
     } else {
+        let text = user_parts
+            .into_iter()
+            .filter_map(|part| match part {
+                ContentPart::Text { text, .. } => Some(text),
+                ContentPart::ImageUrl { .. } => None,
+            })
+            .collect::<String>();
         messages.push(Message {
             role: "user".to_string(),
-            content: MessageContent::Text(user_content),
+            content: MessageContent::Text(text),
         });
     }
 

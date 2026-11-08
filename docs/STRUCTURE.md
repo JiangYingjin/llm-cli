@@ -36,8 +36,8 @@
 |------|------|------|--------|----------|
 | `load_dotenv` | 219 | `(path: &Path)` | `main() → home_or_root()` | 改 `.env` 文件格式/路径 |
 | `get_api_key` | — | `(args: &Args) → String` | `main()` | 改 API key 优先级/默认值 |
-| `build_user_prompt` | `(&ArgMatches, &Args) → Result<String>` | `main()` | 改 user prompt 来源与拼接顺序（位置参数 / 多个 -f / stdin） |
-| `mime_from_ext` | 254 | `(path: &Path) → &str` | `main()` → `ContentPart::ImageUrl` | 新增图片 MIME 类型 |
+| `build_user_content_parts` | `(&ArgMatches, &Args, prefix, suffix) → Result<Vec<ContentPart>>` | `main()` | 改 user message 来源、图片识别与顺序（位置参数 / 多个 -f / stdin） |
+| `image_mime_from_ext` / `mime_from_ext` | — | `(path: &Path) → Option<&str>` / `&str` | `main()` → `ContentPart::ImageUrl` | 新增图片 MIME 类型或 `-f` 图片扩展名识别 |
 | `write_out` | 269 | `(s: &str)` | `main()`, `process_sse_chunk()` | 改输出格式/缓冲策略 |
 | `process_sse_chunk` | 285 | `(buf, chunk, text_out, img_out, saved) → Result<bool>` | `main()` | 改 SSE 解析逻辑、图像提取 |
 | `home_or_root` | 631 | `() → String` | `main()` → `load_dotenv()` | 改用户 home 目录策略 |
@@ -50,12 +50,12 @@
 main()
   ├── load_dotenv(~/.env)                   行 362–363
   ├── Args::parse()                         行 365
-  ├── 组装 user prompt（位置参数/-f/stdin 按 argv 顺序）
-  ├── 拼 prefix + suffix                    行 379–400
+  ├── 组装 user 内容 parts（位置参数/-f/stdin 按 argv 顺序；-f 图片成为 image_url part）
+  ├── 拼 prefix + suffix 包装整条 user 消息
   ├── 拼 system messages（-S + --system-file）行 409–418
   ├── 构建 Message 数组                     行 421–466
   │   ├── 有 system → MessageContent::Text
-  │   ├── 有图片  → MessageContent::Parts (text + image_url*)
+  │   ├── 有图片  → MessageContent::Parts（同一 user message 内按序混排 text + image_url）
   │   └── 无图片  → MessageContent::Text
   ├── 构建 modalities ＋ extra_body         行 469–505
   ├── verbose 输出到 stderr                 行 508–524
@@ -106,6 +106,11 @@ echo '描述图片' | llm --image-file photo.png
     ])
   → POST (same as above)
   → process_sse_chunk() → choices[0].delta.content + choices[0].delta.images
+
+llm '描述图片' -f photo.png
+  → 位置参数文本、-f 图片按 argv 顺序组成 content parts
+  → 单条 role=user 消息，content=[text, image_url]
+  → POST (same as above)
 ```
 
 ### 非流式
