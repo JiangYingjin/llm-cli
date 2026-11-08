@@ -4,7 +4,7 @@
 
 | 文件 | 行数 | 职责 | 如果你要... |
 |------|------|------|------------|
-| `src/main.rs` | 633 | 全部源码（单文件）。CLI 参数 → 请求构建 → UDS 发送 → SSE 解析 → 输出 | 改任何逻辑 |
+| `src/main.rs` | 全部源码（单文件）。CLI 参数 → user prompt 组装 → 请求构建 → UDS 发送 → SSE 解析 → 输出 | 改任何逻辑 |
 
 ---
 
@@ -35,7 +35,8 @@
 | 函数 | 行号 | 签名 | 调用链 | 修改场景 |
 |------|------|------|--------|----------|
 | `load_dotenv` | 219 | `(path: &Path)` | `main() → home_or_root()` | 改 `.env` 文件格式/路径 |
-| `get_api_key` | 241 | `(args: &Args) → String` | `main()` | 改 API key 优先级/默认值 |
+| `get_api_key` | — | `(args: &Args) → String` | `main()` | 改 API key 优先级/默认值 |
+| `build_user_prompt` | `(&ArgMatches, &Args) → Result<String>` | `main()` | 改 user prompt 来源与拼接顺序（位置参数 / 多个 -f / stdin） |
 | `mime_from_ext` | 254 | `(path: &Path) → &str` | `main()` → `ContentPart::ImageUrl` | 新增图片 MIME 类型 |
 | `write_out` | 269 | `(s: &str)` | `main()`, `process_sse_chunk()` | 改输出格式/缓冲策略 |
 | `process_sse_chunk` | 285 | `(buf, chunk, text_out, img_out, saved) → Result<bool>` | `main()` | 改 SSE 解析逻辑、图像提取 |
@@ -49,7 +50,7 @@
 main()
   ├── load_dotenv(~/.env)                   行 362–363
   ├── Args::parse()                         行 365
-  ├── 读用户 prompt（stdin 或 -f）          行 369–376
+  ├── 组装 user prompt（位置参数/-f/stdin 按 argv 顺序）
   ├── 拼 prefix + suffix                    行 379–400
   ├── 拼 system messages（-S + --system-file）行 409–418
   ├── 构建 Message 数组                     行 421–466

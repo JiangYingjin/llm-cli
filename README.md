@@ -58,8 +58,13 @@ echo '证明勾股定理' | llm -m think
 # 系统消息 + 前缀/后缀
 echo '地球' | llm -S '只回答一个词' --prefix '同义词：'
 
-# 从文件读 prompt
+# 从文件读 prompt（可多个）
 llm -f prompt.txt
+llm -f part1.md "继续" -f part2.md
+
+# 位置参数 + 文件 + 管道混排（按命令行顺序拼接）
+llm "先读这条要求" -f spec.md -f data.txt
+cat extra.txt | llm -f base.md "补充"
 
 # 图文混合输入
 echo '描述这张图片' | llm --image-file photo.png
@@ -76,7 +81,7 @@ echo '分析内容' | llm -m think:or | tee output.md
 | 现象 | 原因 | 解决 |
 |------|------|------|
 | `llm: Unix socket 不存在` | llm-gateway 未运行 | 检查 `/run/llm-gateway.sock` 是否存在 |
-| `llm: user prompt 为空` | 未提供 stdin 也未用 `-f` | 管道内容或用 `-f` 指定文件 |
+| `llm: user prompt 为空` | 未提供位置参数、`-f` 或管道 stdin | 传入 prompt、用 `-f` 或管道输入 |
 | `llm: HTTP 4xx/5xx` | 上游报错 | 加 `-v` 看请求体和错误详情 |
 | `operation timed out` | 上游响应超时 | 增大 `-t` 值 |
 | Broken pipe 无报错（exit 141）| 下游已关闭（如 `\| head`）| 正常行为 |

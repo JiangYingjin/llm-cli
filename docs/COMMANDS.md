@@ -6,7 +6,8 @@
 
 ```bash
 echo '<prompt>' | llm [options]
-llm [options] -f <prompt_file>
+llm [options] <prompt>
+llm [options] -f <prompt_file> [-f <more_prompt_file> ...]
 ```
 
 ## 参数
@@ -24,12 +25,22 @@ API key 优先级：`--api-key` > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (e
 
 ### Prompt 输入
 
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| (stdin) | — | 从管道读 prompt（默认方式） |
-| `-f` / `--prompt-file` | path | 从文件读 prompt，不读 stdin |
+| 参数 | 类型 | 可多次 | 说明 |
+|------|------|--------|------|
+| (stdin) | — | ❌ | 管道输入，自动追加在显式来源之后；TTY 下不读取 |
+| 位置参数 `<prompt>` | string | ✅ | 用户消息片段；连续位置参数用空格合并 |
+| `-f` / `--prompt-file` | path | ✅ | 从文件读用户消息片段 |
+| `-f -` 或位置参数 `-` | — | ✅ | 在该位置插入 stdin |
+| `--no-stdin` | bool | ❌ | 完全不读取 stdin（含 `-` 标记） |
 
-**注意：** `-f` 与 stdin 二选一。同时给时 `-f` 优先，stdin 被忽略。
+**拼接顺序：** 位置参数与 `-f` 按**命令行出现顺序**累积，段间用 `\n\n` 连接；连续位置参数之间用空格连接；未显式标记的管道 stdin 追加在最后。
+
+```bash
+llm "先读要求" -f spec.md -f data.txt      # 要求 → spec → data
+llm -f part1.md "继续" -f part2.md         # part1 → 继续 → part2
+cat extra.txt | llm -f base.md "补充"      # base → 补充 → extra
+llm --no-stdin "只使用这条"                # 忽略管道输入
+```
 
 ### 消息内容
 
@@ -42,7 +53,7 @@ API key 优先级：`--api-key` > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (e
 | `--prefix-file` | path | ❌ | 从文件读前缀 |
 | `--suffix-file` | path | ❌ | 从文件读后缀 |
 
-拼接顺序：`prefix_file + prefix + user_prompt + suffix + suffix_file`
+拼接顺序：`prefix_file + prefix + [各 user 片段按 argv 顺序] + suffix + suffix_file`
 
 多个 `-S` 或 `--system-file` 按传入顺序用 `\n\n` 拼接成一条 system 消息。
 

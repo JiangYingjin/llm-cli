@@ -1,11 +1,11 @@
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use bytes::Bytes;
-use clap::Parser;
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use http::{Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -26,9 +26,17 @@ struct Args {
     #[arg(short = 'm', long)]
     model: Option<String>,
 
-    /// 从文件读 user prompt（不读 stdin 时用）
+    /// 从文件读 user prompt，可多次；`-f -` 表示在此处插入 stdin
     #[arg(short = 'f', long)]
-    prompt_file: Option<PathBuf>,
+    prompt_file: Vec<PathBuf>,
+
+    /// user prompt 片段，可多次；按命令行出现顺序与其他来源拼接
+    #[arg(value_name = "PROMPT")]
+    prompt: Vec<String>,
+
+    /// 不读取管道 stdin（显式 `-f -` 也不读）
+    #[arg(long)]
+    no_stdin: bool,
 
     /// 系统消息，可多次
     #[arg(short = 's', long, default_values_t = Vec::<String>::new())]
@@ -408,6 +416,97 @@ fn process_sse_chunk(
 }
 
 // ═══════════════════════════════════════════
+// User prompt assembly
+// ═══════════════════════════════════════════
+
+enum MsgSource {
+    Inline(String),
+    File(PathBuf),
+}
+
+fn read_stdin_text() -> Result<String> {
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf)?;
+    Ok(buf)
+}
+
+fn append_segment(out: &mut String, text: &str, is_inline: bool, prev_inline: &mut bool) {
+    if text.trim().is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        if is_inline && *prev_inline {
+            out.push(' ');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    out.push_str(text);
+    *prev_inline = is_inline;
+}
+
+fn build_user_prompt(matches: &ArgMatches, args: &Args) -> Result<String> {
+    let inline_indices: Vec<usize> = matches
+        .indices_of("prompt")
+        .map(|indices| indices.collect())
+        .unwrap_or_default();
+    let file_indices: Vec<usize> = matches
+        .indices_of("prompt_file")
+        .map(|indices| indices.collect())
+        .unwrap_or_default();
+
+    let mut sources: Vec<(usize, MsgSource)> = Vec::new();
+    for (value, index) in args.prompt.iter().zip(inline_indices) {
+        sources.push((index, MsgSource::Inline(value.clone())));
+    }
+    for (path, index) in args.prompt_file.iter().zip(file_indices) {
+        sources.push((index, MsgSource::File(path.clone())));
+    }
+    sources.sort_by_key(|(index, _)| *index);
+
+    let mut user_raw = String::new();
+    let mut prev_inline = false;
+    let mut explicit_stdin_used = false;
+
+    for (_, source) in sources {
+        match source {
+            MsgSource::Inline(text) => {
+                if text == "-" {
+                    if !args.no_stdin && !explicit_stdin_used {
+                        explicit_stdin_used = true;
+                        let text = read_stdin_text()?;
+                        append_segment(&mut user_raw, &text, false, &mut prev_inline);
+                    }
+                } else {
+                    append_segment(&mut user_raw, &text, true, &mut prev_inline);
+                }
+            }
+            MsgSource::File(path) => {
+                let text = if path == Path::new("-") {
+                    if args.no_stdin || explicit_stdin_used {
+                        String::new()
+                    } else {
+                        explicit_stdin_used = true;
+                        read_stdin_text()?
+                    }
+                } else {
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("读取 prompt 文件失败: {}", path.display()))?
+                };
+                append_segment(&mut user_raw, &text, false, &mut prev_inline);
+            }
+        }
+    }
+
+    if !args.no_stdin && !explicit_stdin_used && !io::stdin().is_terminal() {
+        let text = read_stdin_text()?;
+        append_segment(&mut user_raw, &text, false, &mut prev_inline);
+    }
+
+    Ok(user_raw)
+}
+
+// ═══════════════════════════════════════════
 // Main
 // ═══════════════════════════════════════════
 
@@ -417,7 +516,11 @@ async fn main() -> Result<()> {
     let env_path = Path::new(&home_or_root()).join(".env");
     load_dotenv(&env_path);
 
-    let mut args = Args::parse();
+    let matches = Args::command().get_matches();
+    let mut args = match Args::from_arg_matches(&matches) {
+        Ok(args) => args,
+        Err(err) => err.exit(),
+    };
     let api_key = get_api_key(&args);
 
     // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else ds/flash:none
@@ -429,15 +532,8 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Read user prompt
-    let user_raw: String = if let Some(ref pf) = args.prompt_file {
-        std::fs::read_to_string(pf)
-            .with_context(|| format!("读取 prompt 文件失败: {}", pf.display()))?
-    } else {
-        let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf)?;
-        buf
-    };
+    // Read user prompt: 位置参数与 -f 按命令行出现顺序累积，管道 stdin 追加在最后
+    let user_raw = build_user_prompt(&matches, &args)?;
 
     // Prefix
     let mut prefix = String::new();
