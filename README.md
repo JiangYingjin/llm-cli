@@ -41,7 +41,7 @@ scp target/release/llm user@host:~/.local/bin/llm
 |--------|------|--------|
 | API key | `--api-key` > `JYJ_API_KEY` > `LLM_REQUEST_API_KEY` > 默认 | `sk-jiangyj` |
 | Unix socket | `--socket` | `/run/llm-gateway.sock` |
-| 默认模型 | `-m` / `LLM_REQUEST_MODEL` | `flash` |
+| 默认模型 | `-m` / `LLM_REQUEST_MODEL` | `ds/flash:none` |
 | 超时 | `-t` / `LLM_REQUEST_TIMEOUT` | `120` 秒 |
 
 `~/.env` 在启动时自动加载（PATH 格式 `KEY=VALUE`，不覆盖已有环境变量）。

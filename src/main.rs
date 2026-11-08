@@ -420,12 +420,12 @@ async fn main() -> Result<()> {
     let mut args = Args::parse();
     let api_key = get_api_key(&args);
 
-    // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else flash
+    // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else ds/flash:none
     let model = args.model.clone().unwrap_or_else(|| {
         if args.output_image.is_some() {
             "nano-banana-2".to_string()
         } else {
-            "flash".to_string()
+            "ds/flash:none".to_string()
         }
     });
 

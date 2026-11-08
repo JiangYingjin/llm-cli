@@ -15,7 +15,7 @@ llm [options] -f <prompt_file>
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `-m` / `--model` | string | `jyj.cx/flash` | 模型名 |
+| `-m` / `--model` | string | `ds/flash:none` | 模型名 |
 | `--socket` | path | `/run/llm-gateway.sock` | Unix socket 路径 |
 | `--api-key` | string | 见下方 | API key 认证 |
 | `-t` / `--timeout` | float | `120` | 请求超时秒数 |
