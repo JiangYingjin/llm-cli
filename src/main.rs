@@ -22,7 +22,7 @@ use tokio::net::UnixStream;
 #[derive(Parser, Debug)]
 #[command(name = "llm", about = "UDS-only LLM CLI: pipe to local LLM over Unix socket")]
 struct Args {
-    /// 模型名（未指定且有 --output-image 时默认 nano-banana-2，否则 flash；不加 jyj.cx/ 前缀）
+    /// 模型名（未指定且有 --output-image 时默认 nano-banano-2，否则 flash；不加 jyj.cx/ 前缀）
     #[arg(short = 'm', long)]
     model: Option<String>,
 
@@ -597,7 +597,7 @@ async fn main() -> Result<()> {
     // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else ds/flash:none
     let model = args.model.clone().unwrap_or_else(|| {
         if args.output_image.is_some() {
-            "nano-banana-2".to_string()
+            "nano-banano-2".to_string()
         } else {
             "ds/flash:none".to_string()
         }

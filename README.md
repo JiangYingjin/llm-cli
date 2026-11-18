@@ -12,13 +12,13 @@ UDS-only LLM CLI 工具。将本地 llm-gateway 作为 LLM 代理网关，通过
 ### 安装
 
 ```bash
-# 从源码构建
+# 从源码构建（Cargo 产物名为 llm-cli）
 cd ~/proj/llm-cli
 cargo build --release
-cp target/release/llm ~/.local/bin/llm
+cp target/release/llm-cli ~/.local/bin/llm
 
 # 或 scp 到同架构机器（零依赖）
-scp target/release/llm user@host:~/.local/bin/llm
+scp target/release/llm-cli user@host:~/.local/bin/llm
 ```
 
 ## 依赖
