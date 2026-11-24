@@ -4,7 +4,7 @@
 
 将本地 llm-gateway 进程作为 LLM 代理网关的极简 CLI 客户端。通过 Unix socket 直连本机 llm-gateway，发送 OpenAI 兼容的 chat completion 请求，流式接收 SSE 响应并输出到 stdout。
 
-**一句话：** 比 `curl https://dj.jyj.cx/v1/chat/completions` 更快、更轻、零网络开销的本地 LLM 管道 CLI。
+**一句话：** 比 `curl https://lg.jyj.cx/v1/chat/completions` 更快、更轻、零网络开销的本地 LLM 管道 CLI。
 
 ## 设计原则
 
