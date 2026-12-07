@@ -22,7 +22,7 @@ use tokio::net::UnixStream;
 #[derive(Parser, Debug)]
 #[command(name = "llm", about = "UDS-only LLM CLI: pipe to local LLM over Unix socket")]
 struct Args {
-    /// 模型名（未指定且有 --output-image 时默认 nano-banano-2，否则 flash；不加 jyj.cx/ 前缀）
+    /// 模型名（未指定且有 --output-image 时用默认图像模型，否则用默认文本模型）
     #[arg(short = 'm', long)]
     model: Option<String>,
 
@@ -82,8 +82,8 @@ struct Args {
     #[arg(long)]
     modalities: Option<String>,
 
-    /// Unix socket 路径
-    #[arg(long, default_value = "/run/llm-gateway.sock")]
+    /// Unix socket 路径（也可用 LLM_GATEWAY_SOCKET 环境变量设置）
+    #[arg(long, env = "LLM_GATEWAY_SOCKET", default_value = "/run/llm-gateway.sock")]
     socket: PathBuf,
 
     /// API key（默认从 ~/.env 或环境变量读取）
@@ -270,9 +270,20 @@ fn get_api_key(args: &Args) -> String {
     if let Some(ref key) = args.api_key {
         return key.clone();
     }
-    std::env::var("JYJ_API_KEY")
+    std::env::var("LLM_API_KEY")
+        .or_else(|_| std::env::var("JYJ_API_KEY"))
         .or_else(|_| std::env::var("LLM_REQUEST_API_KEY"))
-        .unwrap_or_else(|_| "sk-jiangyj".to_string())
+        .unwrap_or_else(|_| "sk-local".to_string())
+}
+
+/// 默认模型：图像生成用图像模型，否则用文本模型。
+/// 这些名称是作者网关的别名示例，接入其它网关时用 `-m` 覆盖。
+fn default_model(output_image: bool) -> &'static str {
+    if output_image {
+        "nano-banano-2"
+    } else {
+        "ds/flash:none"
+    }
 }
 
 // ═══════════════════════════════════════════
@@ -386,7 +397,7 @@ fn process_sse_chunk(
                 }
                 // Parse JSON chunk
                 if let Ok(chunk_data) = serde_json::from_slice::<ChatChunk>(data) {
-                    if let Some(ref cho) = chunk_data.choices.first() {
+                    if let Some(cho) = chunk_data.choices.first() {
                         if let Some(ref r) = cho.delta.reasoning {
                             if !*had_reasoning {
                                 *had_reasoning = true;
@@ -583,9 +594,10 @@ fn build_user_content_parts(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    // Load ~/.env first
-    let env_path = Path::new(&home_or_root()).join(".env");
-    load_dotenv(&env_path);
+    // Load ~/.env first (if HOME is set)
+    if let Some(home) = home_dir() {
+        load_dotenv(&home.join(".env"));
+    }
 
     let matches = Args::command().get_matches();
     let mut args = match Args::from_arg_matches(&matches) {
@@ -594,14 +606,11 @@ async fn main() -> Result<()> {
     };
     let api_key = get_api_key(&args);
 
-    // Resolve model: explicit -m wins; --output-image defaults to nano-banano-2; else ds/flash:none
-    let model = args.model.clone().unwrap_or_else(|| {
-        if args.output_image.is_some() {
-            "nano-banano-2".to_string()
-        } else {
-            "ds/flash:none".to_string()
-        }
-    });
+    // Resolve model: explicit -m wins; otherwise use the default for text or image generation
+    let model = args
+        .model
+        .clone()
+        .unwrap_or_else(|| default_model(args.output_image.is_some()).to_string());
 
     // Prefix
     let mut prefix = String::new();
@@ -706,7 +715,11 @@ async fn main() -> Result<()> {
     };
 
     // Extra body (for agent)
-    let is_agent = model.split('/').last().map(|s| s.contains("agent")).unwrap_or(false);
+    let is_agent = model
+        .split('/')
+        .next_back()
+        .map(|s| s.contains("agent"))
+        .unwrap_or(false);
     let workspace = if args.workspace.is_some() {
         args.workspace.clone()
     } else if args.use_cwd && is_agent {
@@ -891,6 +904,130 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn home_or_root() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/root".to_string())
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mime_from_known_extensions() {
+        assert_eq!(image_mime_from_ext(Path::new("a.PNG")), Some("image/png"));
+        assert_eq!(image_mime_from_ext(Path::new("a.jpg")), Some("image/jpeg"));
+        assert_eq!(image_mime_from_ext(Path::new("a.jpeg")), Some("image/jpeg"));
+        assert_eq!(image_mime_from_ext(Path::new("a.gif")), Some("image/gif"));
+        assert_eq!(image_mime_from_ext(Path::new("a.webp")), Some("image/webp"));
+        assert_eq!(image_mime_from_ext(Path::new("a.bmp")), Some("image/bmp"));
+        assert_eq!(image_mime_from_ext(Path::new("a.txt")), None);
+        assert_eq!(image_mime_from_ext(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn append_segment_joins_blocks_and_inline_text() {
+        let mut out = String::new();
+        let mut prev_inline = false;
+
+        append_segment(&mut out, "first", false, &mut prev_inline);
+        assert_eq!(out, "first");
+
+        // 空白片段被忽略
+        append_segment(&mut out, "   ", true, &mut prev_inline);
+        assert_eq!(out, "first");
+
+        // 文件块后接内联文本：空行分隔
+        append_segment(&mut out, "second", true, &mut prev_inline);
+        assert_eq!(out, "first\n\nsecond");
+
+        // 连续内联文本：空格分隔
+        append_segment(&mut out, "third", true, &mut prev_inline);
+        assert_eq!(out, "first\n\nsecond third");
+
+        // 文件块：空行分隔
+        append_segment(&mut out, "fourth", false, &mut prev_inline);
+        assert_eq!(out, "first\n\nsecond third\n\nfourth");
+    }
+
+    #[test]
+    fn prefix_and_suffix_attach_to_text_parts() {
+        let mut parts = vec![text_content_part("body".to_string())];
+        prepend_text_part(&mut parts, "pre: ");
+        append_text_part(&mut parts, " :post");
+        match &parts[0] {
+            ContentPart::Text { text, .. } => assert_eq!(text, "pre: body :post"),
+            _ => panic!("expected text part"),
+        }
+    }
+
+    #[test]
+    fn sse_parses_text_and_done() {
+        let mut buf = Vec::new();
+        let mut text = String::new();
+        let mut image_output: Option<PathBuf> = None;
+        let mut saved_image = false;
+        let mut had_reasoning = false;
+
+        let chunk = b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\
+                      data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n\
+                      data: [DONE]\n\n";
+        let done = process_sse_chunk(
+            &mut buf,
+            chunk,
+            &mut text,
+            &mut image_output,
+            &mut saved_image,
+            &mut had_reasoning,
+            false,
+        )
+        .unwrap();
+
+        assert!(done);
+        assert_eq!(text, "hello world");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn sse_handles_chunks_split_mid_event() {
+        let mut buf = Vec::new();
+        let mut text = String::new();
+        let mut image_output: Option<PathBuf> = None;
+        let mut saved_image = false;
+        let mut had_reasoning = false;
+
+        let first = b"data: {\"choices\":[{\"delta\":{\"con";
+        let second = b"tent\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+
+        let done = process_sse_chunk(
+            &mut buf,
+            first,
+            &mut text,
+            &mut image_output,
+            &mut saved_image,
+            &mut had_reasoning,
+            false,
+        )
+        .unwrap();
+        assert!(!done);
+        assert!(text.is_empty());
+
+        let done = process_sse_chunk(
+            &mut buf,
+            second,
+            &mut text,
+            &mut image_output,
+            &mut saved_image,
+            &mut had_reasoning,
+            false,
+        )
+        .unwrap();
+        assert!(done);
+        assert_eq!(text, "hi");
+    }
+
+    #[test]
+    fn default_model_follows_output_image() {
+        assert_eq!(default_model(false), "ds/flash:none");
+        assert_eq!(default_model(true), "nano-banano-2");
+    }
 }
