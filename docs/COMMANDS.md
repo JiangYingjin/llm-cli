@@ -17,11 +17,11 @@ llm [options] -f <prompt_file> [-f <more_prompt_file> ...]
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `-m` / `--model` | string | `ds/flash:none` | 模型名 |
-| `--socket` | path | `/run/llm-gateway.sock` | Unix socket 路径 |
+| `--socket` | path | `/run/llm-gateway.sock` | Unix socket 路径；也可用 `LLM_GATEWAY_SOCKET` 设置 |
 | `--api-key` | string | 见下方 | API key 认证 |
 | `-t` / `--timeout` | float | `120` | 请求超时秒数 |
 
-API key 优先级：`--api-key` > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (env) > `sk-jiangyj`（默认）。
+API key 优先级：`--api-key` > `LLM_API_KEY` (env) > `JYJ_API_KEY` (env) > `LLM_REQUEST_API_KEY` (env) > `sk-local`（默认）。后两个是旧版本兼容名。
 
 ### Prompt 输入
 
@@ -47,7 +47,7 @@ llm --no-stdin "只使用这条"                # 忽略管道输入
 
 | 参数 | 类型 | 可多次 | 说明 |
 |------|------|--------|------|
-| `-S` / `--system` | string | ✅ | 系统消息，多条自动拼接 |
+| `-s` / `--system` | string | ✅ | 系统消息，多条自动拼接（兼容 `-S`） |
 | `--system-file` | path | ✅ | 从文件读系统消息 |
 | `--prefix` | string | ❌ | 拼接在 user prompt 前 |
 | `--suffix` | string | ❌ | 拼接在 user prompt 后 |
@@ -56,7 +56,7 @@ llm --no-stdin "只使用这条"                # 忽略管道输入
 
 拼接顺序：`prefix_file + prefix + [各 user 片段按 argv 顺序] + suffix + suffix_file`
 
-多个 `-S` 或 `--system-file` 按传入顺序用 `\n\n` 拼接成一条 system 消息。
+多个 `-s`（或 `-S`）和 `--system-file` 按传入顺序用 `\n\n` 拼接成一条 system 消息。
 
 ### 图片输入
 
@@ -130,10 +130,10 @@ Agent 模式当前已弃用，这些参数保留但不再维护。
 ### stderr（仅 `-v` 时）
 
 ```
-llm: model=jyj.cx/lite:or socket=/run/llm-gateway.sock
+llm: model=flash socket=/run/llm-gateway.sock
 llm: stream=true
 llm: messages_len=1
-llm: request_body={"model":"jyj.cx/lite:or","messages":[...],"stream":true}
+llm: request_body={"model":"flash","messages":[...],"stream":true}
 ```
 
 ### 退出码
@@ -151,7 +151,7 @@ llm: request_body={"model":"jyj.cx/lite:or","messages":[...],"stream":true}
 
 ```bash
 echo '用一句话说什么是机器学习' | llm
-echo '证明勾股定理' | llm -m jyj.cx/think
+echo '证明勾股定理' | llm -m think
 ```
 
 ### 系统消息 + 格式控制
@@ -171,7 +171,7 @@ echo '苹果' | llm --prefix-file /tmp/pre.txt --suffix-file /tmp/suf.txt
 ### 多文件上下文
 
 ```bash
-llm -m jyj.cx/think:or \
+llm -m think \
   --system-file spec.md \
   --system-file instructions.md \
   -f prompt.txt
@@ -190,8 +190,8 @@ echo '描述这张图' | llm --image-url 'https://example.com/image.jpg'
 ### 图像生成
 
 ```bash
-echo '一只红色小猫' | llm -m jyj.cx/gemini-flash-image --output-image /tmp/cat.png
-echo '生成猫图并描述' | llm -m jyj.cx/gemini-flash-image --modalities image,text --output-image /tmp/cat.png
+echo '一只红色小猫' | llm -m image-model --output-image /tmp/cat.png
+echo '生成猫图并描述' | llm -m image-model --modalities image,text --output-image /tmp/cat.png
 ```
 
 ### 非流式
@@ -203,7 +203,7 @@ echo 'hi' | llm --no-stream
 ### 保存输出
 
 ```bash
-echo '分析内容' | llm -m jyj.cx/think:or | tee output.md
+echo '分析内容' | llm -m think | tee output.md
 echo '第一问' | llm ... | tee -a results.md
 echo '第二问' | llm ... | tee -a results.md
 ```

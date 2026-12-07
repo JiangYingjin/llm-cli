@@ -4,7 +4,7 @@
 
 将本地 llm-gateway 进程作为 LLM 代理网关的极简 CLI 客户端。通过 Unix socket 直连本机 llm-gateway，发送 OpenAI 兼容的 chat completion 请求，流式接收 SSE 响应并输出到 stdout。
 
-**一句话：** 比 `curl https://lg.jyj.cx/v1/chat/completions` 更快、更轻、零网络开销的本地 LLM 管道 CLI。
+**一句话：** 比 `curl` 调用远程 LLM API 更快、更轻、零网络开销的本地 LLM 管道 CLI。
 
 ## 设计原则
 
@@ -17,7 +17,7 @@
 ## 模块职责
 
 ```
-~/proj/llm-cli/
+llm-cli/
 ├── Cargo.toml          # Rust 依赖 + 包定义（package name: llm-cli）
 ├── README.md           # 入口文档
 ├── docs/
@@ -93,8 +93,8 @@ llm CLI                       llm-gateway (PM2: llm-gateway-blue/green)
 
 ```
 ┌─────────────────────┐
-│    llm CLI          │ 单二进制，scp 部署
-│    3.2MB            │
+│    llm CLI          │ 单二进制，可拷贝部署
+│    ~2.2MB           │
 └────────┬────────────┘
          │ Unix socket
          ▼
@@ -105,7 +105,7 @@ llm CLI                       llm-gateway (PM2: llm-gateway-blue/green)
          │ HTTP (one-api / proxy)
          ▼
 ┌─────────────────────┐
-│  LLM Provider       │ dj.jyj.cx / OpenRouter / etc.
+│  LLM Provider       │ OpenAI 兼容端点 / OpenRouter / etc.
 │  (远端 API)          │
 └─────────────────────┘
 ```
