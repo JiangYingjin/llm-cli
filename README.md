@@ -1,5 +1,7 @@
 # llm-cli
 
+[![CI](https://github.com/JiangYingjin/llm-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/JiangYingjin/llm-cli/actions/workflows/ci.yml)
+
 管道友好的 LLM 命令行工具：把 OpenAI 兼容的 chat completion 请求通过 Unix socket 发给本地 LLM 网关，只把模型输出的 content 写到 stdout。适合用管道/重定向把 LLM 嵌进 shell 脚本流水线。
 
 ```
