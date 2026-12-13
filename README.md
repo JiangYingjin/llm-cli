@@ -4,6 +4,8 @@
 
 管道友好的 LLM 命令行工具：把 OpenAI 兼容的 chat completion 请求通过 Unix socket 发给本地 LLM 网关，只把模型输出的 content 写到 stdout。适合用管道/重定向把 LLM 嵌进 shell 脚本流水线。
 
+**主仓库：[gitea.jyj.cx/j/llm-cli](https://gitea.jyj.cx/j/llm-cli)** · 镜像：[github.com/JiangYingjin/llm-cli](https://github.com/JiangYingjin/llm-cli)
+
 ```
 echo '用一句话解释什么是机器学习' | llm
 ```
@@ -28,7 +30,7 @@ echo '用一句话解释什么是机器学习' | llm
 ### 从源码构建
 
 ```bash
-git clone https://github.com/JiangYingjin/llm-cli.git
+git clone https://gitea.jyj.cx/j/llm-cli.git
 cd llm-cli
 cargo build --release
 install -m755 target/release/llm-cli ~/.local/bin/llm
